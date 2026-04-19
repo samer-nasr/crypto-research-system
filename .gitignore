@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.pyc
+
+# Virtual env
+venv/
+venv_new/
+
+# OS
+.DS_Store
+
+# Logs
+*.log
+
+# Mongo dumps
+dump/
+
+# IDE
+.vscode/
+.idea/

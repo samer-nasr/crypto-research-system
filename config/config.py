@@ -1,0 +1,6 @@
+MONGO_URI = "mongodb://192.168.0.130:27017/"
+DB_NAME = "crypto_db"
+STRATEGIES_COLLECTION = "strategies"
+BACKTEST_RUNS_COLLECTION = "backtest_runs"
+TRADES_COLLECTION = "trades"
+DATA_COLLECTION = "binance_data_ai"

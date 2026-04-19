@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Trading Research Dashboard</title>
+<style>
+    body { font-family: sans-serif; margin: 20px; }
+    table { border-collapse: collapse; width: 100%; margin-top: 20px; }
+    th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+    th { background-color: #f2f2f2; }
+    tr:nth-child(even) { background-color: #f9f9f9; }
+    tr:hover { background-color: #e9e9e9; cursor: pointer; }
+    .negative { color: red; }
+    .positive { color: green; }
+    .best-score { font-weight: bold; color: green; }
+    .best-row { background-color: #d4edda !important; }
+    .worst-row { background-color: #f8d7da !important; }
+    .form-container { margin-bottom: 20px; padding: 15px; border: 1px solid #ccc; background-color: #f8f8f8; display: inline-block; vertical-align: top; margin-right: 20px; }
+    label { display: block; margin-bottom: 5px; }
+    input, select, button { margin-bottom: 10px; }
+    .section-title { margin-top: 40px; border-bottom: 2px solid #333; padding-bottom: 10px; }
+</style>
+</head>
+<body>
+
+<h1>Trading Research Dashboard</h1>
+
+<div style="display: flex; flex-wrap: wrap;">
+    <div class="form-container">
+        <h3>Run Strategy</h3>
+        <form action="/run-strategy-form" method="post">
+            <label>Strategy ID: <input type="text" name="strategy_id" required></label>
+            <label>Symbol: <input type="text" name="symbol" value="BTCUSDT"></label>
+            <label>Interval: <input type="text" name="interval" value="1d"></label>
+            <button type="submit">Run Strategy</button>
+        </form>
+    </div>
+
+    <div class="form-container">
+        <h3>Filter & Sort</h3>
+        <form action="/" method="get">
+            <label>Strategy ID: <input type="text" name="strategy_id" value="{{ request.query_params.get('strategy_id', '') }}"></label>
+            <label>Symbol: <input type="text" name="symbol" value="{{ request.query_params.get('symbol', '') }}"></label>
+            <label>Sort By: 
+                <select name="sort_by">
+                    <option value="score" {% if request.query_params.get('sort_by') == 'score' %}selected{% endif %}>Score</option>
+                    <option value="profit" {% if request.query_params.get('sort_by') == 'profit' %}selected{% endif %}>Profit</option>
+                    <option value="win_rate" {% if request.query_params.get('sort_by') == 'win_rate' %}selected{% endif %}>Win Rate</option>
+                </select>
+            </label>
+            <button type="submit">Apply Filter</button>
+            <a href="/">Clear Filters</a>
+        </form>
+    </div>
+
+    <div class="form-container" style="display: flex; align-items: center; justify-content: center;">
+        <form action="/run-all" method="post" style="margin: 0;">
+            <button type="submit" style="padding: 15px 30px; font-size: 16px; background-color: #007bff; color: white; border: none; border-radius: 5px; cursor: pointer;">Run All Strategies</button>
+        </form>
+    </div>
+</div>
+
+<h2 class="section-title">Strategy Summary</h2>
+<table>
+    <tr>
+        <th>Strategy ID</th>
+        <th>Total Runs</th>
+        <th>Avg Profit %</th>
+        <th>Avg Win Rate</th>
+        <th>Best Score</th>
+        <th>Worst Score</th>
+    </tr>
+    {% if summary %}
+        {% set best_summary_score = summary[0].best_score %}
+        {% set worst_summary_score = summary[-1].best_score %}
+    {% endif %}
+
+    {% for row in summary %}
+    <tr class="{% if row.best_score == best_summary_score %}best-row{% elif row.best_score == worst_summary_score and summary|length > 1 %}worst-row{% endif %}" onclick="window.location.href='/?strategy_id={{ row.strategy_id }}'">
+        <td>{{ row.strategy_id }}</td>
+        <td>{{ row.runs_count }}</td>
+        <td class="{% if row.avg_profit < 0 %}negative{% elif row.avg_profit > 0 %}positive{% endif %}">
+            {{ "%.2f"|format(row.avg_profit) }}%
+        </td>
+        <td>{{ "%.2f"|format(row.avg_win_rate) }}%</td>
+        <td class="{% if row.best_score == best_summary_score %}best-score{% endif %}">
+            {{ "%.2f"|format(row.best_score) }}
+        </td>
+        <td>{{ "%.2f"|format(row.worst_score) }}</td>
+    </tr>
+    {% endfor %}
+</table>
+
+<h2 class="section-title">Detailed Runs</h2>
+<table>
+    <tr>
+        <th>Strategy ID</th>
+        <th>Symbol</th>
+        <th>Interval</th>
+        <th>Trades</th>
+        <th>Win Rate</th>
+        <th>Total Profit %</th>
+        <th>Score</th>
+        <th>Created At</th>
+    </tr>
+    {% set best_score = -999999 %}
+    {% for row in results %}
+        {% if row.metrics.score and row.metrics.score > best_score %}
+            {% set best_score = row.metrics.score %}
+        {% endif %}
+    {% endfor %}
+
+    {% for row in results %}
+    <tr onclick="alert('Trades: {{ row.metrics.total_trades }}\nWins: {{ row.metrics.wins }}\nLosses: {{ row.metrics.losses }}\nMax Profit Trade: {{ row.metrics.max_profit_trade.profit_pct if row.metrics.max_profit_trade else 0 }}%\nMax Loss Trade: {{ row.metrics.max_loss_trade.profit_pct if row.metrics.max_loss_trade else 0 }}%')">
+        <td>{{ row.strategy_id }}</td>
+        <td>{{ row.symbol }}</td>
+        <td>{{ row.interval }}</td>
+        <td>{{ row.metrics.total_trades }}</td>
+        <td>{{ "%.2f"|format(row.metrics.win_rate) }}%</td>
+        <td class="{% if row.metrics.total_profit_pct < 0 %}negative{% elif row.metrics.total_profit_pct > 0 %}positive{% endif %}">
+            {{ "%.2f"|format(row.metrics.total_profit_pct) }}%
+        </td>
+        <td class="{% if row.metrics.score and row.metrics.score == best_score %}best-score{% endif %}">
+            {{ "%.2f"|format(row.metrics.score) if row.metrics.score else "0.00" }}
+        </td>
+        <td>{{ row.executed_at.strftime('%Y-%m-%d %H:%M') if row.executed_at else '' }}</td>
+    </tr>
+    {% endfor %}
+</table>
+
+</body>
+</html>
