@@ -7,14 +7,18 @@ from datetime import datetime
 from config.config import MONGO_URI, DB_NAME, DATA_COLLECTION
 from src.indicators.indicators import calculate_ema, calculate_rsi
 
-def load_candles(limit=1000, symbol="BTCUSDT", interval="1d"):
+def load_candles(limit=1000, symbol="BTCUSDT", interval="1d", sort_desc=False):
     client = MongoClient(MONGO_URI)
     db = client[DB_NAME]
     collection = db[DATA_COLLECTION]
 
     query = {"symbol": symbol, "interval": interval}
-    candles_cursor = collection.find(query).sort('open_time', 1).limit(limit)
-    candles = list(candles_cursor)
+    if sort_desc:
+        candles_cursor = collection.find(query).sort('open_time', -1).limit(limit)
+        candles = list(candles_cursor)[::-1]
+    else:
+        candles_cursor = collection.find(query).sort('open_time', 1).limit(limit)
+        candles = list(candles_cursor)
 
     processed_candles = []
     for candle in candles:

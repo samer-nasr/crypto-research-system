@@ -204,3 +204,236 @@ def get_results(
         runs.sort(key=lambda x: x.get("metrics", {}).get("score", -float("inf")), reverse=True)
         
     return {"results": runs}
+
+@app.get("/signal")
+def get_signal(
+    strategy_id: str = "momentum_hist_v3_exit",
+    symbol: str = "BTCUSDT",
+    interval: str = "1d",
+    limit: int = 200
+):
+    try:
+        strat_id = ObjectId(strategy_id)
+    except:
+        strat_id = strategy_id
+
+    strategy = strategies_collection.find_one({"_id": strat_id})
+    if not strategy:
+        raise HTTPException(status_code=404, detail="Strategy not found")
+
+    try:
+        candles = load_candles(limit=limit, symbol=symbol, interval=interval, sort_desc=True)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error loading candles: {str(e)}")
+
+    if not candles:
+        raise HTTPException(status_code=404, detail="No candles found")
+
+    try:
+        signals = evaluate_strategy(candles, strategy)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error evaluating strategy: {str(e)}")
+
+    latest_candle = candles[-1]
+    latest_index = len(candles) - 1
+    
+    current_signal = "HOLD"
+    reason = "no new signal"
+    last_signal_data = None
+    
+    if signals:
+        last_signal_data = signals[-1]
+        if last_signal_data["index"] == latest_index:
+            current_signal = last_signal_data["signal"]
+            reason = "latest candle matched entry/exit conditions"
+            
+    # Format time
+    latest_time = latest_candle.get("open_time")
+    if hasattr(latest_time, "isoformat"):
+        latest_time = latest_time.isoformat()
+    
+    first_time = candles[0].get("open_time")
+    if hasattr(first_time, "isoformat"):
+        first_time = first_time.isoformat()
+        
+    if last_signal_data and hasattr(last_signal_data.get("time"), "isoformat"):
+         last_signal_data["time"] = last_signal_data["time"].isoformat()
+
+    return {
+        "strategy_id": strategy_id,
+        "symbol": symbol,
+        "interval": interval,
+        "signal": current_signal,
+        "price": latest_candle.get("close_price"),
+        "time": latest_time,
+        "reason": reason,
+        "last_signal": last_signal_data,
+        "latest_candle_time": latest_time,
+        "latest_candle_price": latest_candle.get("close_price"),
+        "data_window_start": first_time,
+        "data_window_end": latest_time
+    }
+
+@app.get("/api/paper-test")
+def api_paper_test(
+    strategy_id: str = "momentum_hist_v3_exit",
+    symbol: str = "BTCUSDT",
+    interval: str = "1d",
+    days: int = 30,
+    initial_balance: float = 1000.0,
+    warmup_candles: int = 200
+):
+    try:
+        strat_id = ObjectId(strategy_id)
+    except:
+        strat_id = strategy_id
+
+    strategy = strategies_collection.find_one({"_id": strat_id})
+    if not strategy:
+        raise HTTPException(status_code=404, detail="Strategy not found")
+
+    limit = warmup_candles + days
+    try:
+        candles = load_candles(limit=limit, symbol=symbol, interval=interval, sort_desc=True)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error loading candles: {str(e)}")
+
+    if not candles:
+        raise HTTPException(status_code=404, detail="No candles found")
+
+    total_candles_loaded = len(candles)
+    actual_days = min(days, max(0, total_candles_loaded - warmup_candles))
+    target_indices = range(total_candles_loaded - actual_days, total_candles_loaded) if actual_days > 0 else []
+    
+    balance = float(initial_balance)
+    position_size = 0.0
+    open_position = False
+    
+    total_trades = 0
+    winning_trades = 0
+    losing_trades = 0
+    
+    daily_results = []
+    
+    for i in target_indices:
+        c = candles[i]
+        
+        start_idx = max(0, i - warmup_candles + 1)
+        window = candles[start_idx : i + 1]
+        
+        sig = "HOLD"
+        try:
+            signals = evaluate_strategy(window, strategy)
+            if signals:
+                last_sig = signals[-1]
+                if last_sig["index"] == len(window) - 1:
+                    sig = last_sig["signal"]
+        except:
+            pass
+        
+        close_price = c.get("close_price", 0)
+        c_time = c.get("open_time")
+        if hasattr(c_time, "isoformat"):
+            c_time = c_time.isoformat()
+            
+        action_taken = "HOLD"
+        realized_pnl = 0.0
+        
+        if sig == "BUY":
+            if not open_position:
+                position_size = balance / close_price
+                balance = 0.0
+                open_position = True
+                action_taken = "BUY_EXECUTED"
+                c["entry_price"] = close_price 
+                entry_price = close_price 
+            else:
+                action_taken = "IGNORED_ALREADY_IN_POSITION"
+                
+        elif sig == "SELL":
+            if open_position:
+                revenue = position_size * close_price
+                profit = revenue - (position_size * entry_price)
+                balance = revenue
+                position_size = 0.0
+                open_position = False
+                action_taken = "SELL_EXECUTED"
+                realized_pnl = profit
+                
+                total_trades += 1
+                if profit > 0:
+                    winning_trades += 1
+                else:
+                    losing_trades += 1
+            else:
+                action_taken = "IGNORED_NO_POSITION"
+                
+        equity = balance + (position_size * close_price if open_position else 0.0)
+        unrealized_pnl = (position_size * close_price) - (position_size * entry_price) if open_position else 0.0
+        
+        daily_results.append({
+            "date": c_time,
+            "close_price": close_price,
+            "signal": sig,
+            "action_taken": action_taken,
+            "balance": balance,
+            "position_size": position_size,
+            "equity": equity,
+            "realized_pnl": realized_pnl,
+            "unrealized_pnl": unrealized_pnl
+        })
+        
+    final_equity = balance + (position_size * candles[-1].get("close_price", 0) if open_position and target_indices else 0.0)
+    total_return_pct = ((final_equity - initial_balance) / initial_balance) * 100 if initial_balance else 0
+    win_rate = (winning_trades / total_trades) * 100 if total_trades > 0 else 0
+    
+    return {
+        "summary": {
+            "initial_balance": initial_balance,
+            "final_equity": final_equity,
+            "total_return_pct": total_return_pct,
+            "total_trades": total_trades,
+            "winning_trades": winning_trades,
+            "losing_trades": losing_trades,
+            "win_rate": win_rate,
+            "open_position": open_position,
+            "warmup_candles_used": warmup_candles,
+            "visible_days": actual_days,
+            "total_candles_loaded": total_candles_loaded,
+            "first_candle_time": candles[0].get("open_time").isoformat() if hasattr(candles[0].get("open_time"), "isoformat") else candles[0].get("open_time"),
+            "last_candle_time": candles[-1].get("open_time").isoformat() if hasattr(candles[-1].get("open_time"), "isoformat") else candles[-1].get("open_time")
+        },
+        "daily_data": daily_results
+    }
+
+@app.get("/paper-test")
+def paper_test_ui(
+    request: Request,
+    strategy_id: str = "momentum_hist_v3_exit",
+    symbol: str = "BTCUSDT",
+    interval: str = "1d",
+    days: int = 30,
+    initial_balance: float = 1000.0,
+    warmup_candles: int = 200
+):
+    try:
+        data = api_paper_test(strategy_id, symbol, interval, days, initial_balance, warmup_candles)
+    except Exception as e:
+        data = {"summary": {}, "daily_data": []}
+        
+    return templates.TemplateResponse(
+        request=request, 
+        name="paper_test.html", 
+        context={
+            "request": request, 
+            "data": data,
+            "params": {
+                "strategy_id": strategy_id,
+                "symbol": symbol,
+                "interval": interval,
+                "days": days,
+                "initial_balance": initial_balance,
+                "warmup_candles": warmup_candles
+            }
+        }
+    )
